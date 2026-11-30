@@ -27,8 +27,24 @@ mod process;
 use fs::*;
 use process::*;
 
+// The table only needs slots for calls this chapter actually dispatches.
+const TRACKED_SYSCALLS: [usize; 5] = [
+    SYSCALL_WRITE,
+    SYSCALL_EXIT,
+    SYSCALL_YIELD,
+    SYSCALL_GET_TIME,
+    SYSCALL_TRACE,
+];
+
+fn syscall_slot(id: usize) -> Option<usize> {
+    TRACKED_SYSCALLS.iter().position(|&syscall| syscall == id)
+}
+
 /// handle syscall exception with `syscall_id` and other arguments
 pub fn syscall(syscall_id: usize, args: [usize; 3]) -> isize {
+    if let Some(slot) = syscall_slot(syscall_id) {
+        crate::task::count_syscall(slot);
+    }
     match syscall_id {
         SYSCALL_WRITE => sys_write(args[0], args[1] as *const u8, args[2]),
         SYSCALL_EXIT => sys_exit(args[0] as i32),

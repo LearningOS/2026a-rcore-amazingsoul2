@@ -53,6 +53,7 @@ lazy_static! {
         let num_app = get_num_app();
         let mut tasks = [TaskControlBlock {
             task_cx: TaskContext::zero_init(),
+            syscall_counts: [0; 5],
             task_status: TaskStatus::UnInit,
         }; MAX_APP_NUM];
         for (i, task) in tasks.iter_mut().enumerate() {
@@ -135,6 +136,24 @@ impl TaskManager {
             panic!("All applications completed!");
         }
     }
+}
+
+/// Record the system call before it can yield or exit.
+pub fn count_syscall(slot: usize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    inner.tasks[current].syscall_counts[slot] += 1;
+}
+
+/// Return the count for a system call in the running task.
+pub fn current_syscall_count(slot: usize) -> usize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    inner.tasks[inner.current_task].syscall_counts[slot]
+}
+
+/// Return the index of the running task.
+pub fn current_task_id() -> usize {
+    TASK_MANAGER.inner.exclusive_access().current_task
 }
 
 /// Run the first task in task list.
