@@ -39,6 +39,15 @@ pub struct MemorySet {
     areas: Vec<MapArea>,
 }
 
+// Limit anonymous mappings to the low canonical Sv39 address space.
+fn anonymous_end(start: usize, len: usize) -> Option<usize> {
+    if start % PAGE_SIZE != 0 || start >= 1 << 38 {
+        return None;
+    }
+    let end = start.checked_add(len)?.checked_add(PAGE_SIZE - 1)? & !(PAGE_SIZE - 1);
+    (end <= 1 << 38).then_some(end)
+}
+
 impl MemorySet {
     /// Create a new empty `MemorySet`.
     pub fn new_bare() -> Self {
@@ -229,6 +238,83 @@ impl MemorySet {
             asm!("sfence.vma");
         }
     }
+    /// Map zero-filled anonymous pages after checking the complete range.
+    pub fn map_anonymous(&mut self, start: usize, len: usize, prot: usize) -> bool {
+        let Some(end) = anonymous_end(start, len) else {
+            return false;
+        };
+        if prot == 0 || prot & !7 != 0 {
+            return false;
+        }
+        if (start..end).step_by(PAGE_SIZE).any(|addr| {
+            self.translate(VirtAddr::from(addr).floor())
+                .is_some_and(|pte| pte.is_valid())
+        }) {
+            return false;
+        }
+        let mut perm = MapPermission::from_bits_truncate((prot << 1) as u8) | MapPermission::U;
+        if perm.contains(MapPermission::W) {
+            // Sv39 reserves the W=1, R=0 combination.
+            perm |= MapPermission::R;
+        }
+        let original_len = self.areas.len();
+        for addr in (start..end).step_by(PAGE_SIZE) {
+            let vpn = VirtAddr::from(addr).floor();
+            let mut area = MapArea::new(
+                addr.into(),
+                (addr + PAGE_SIZE).into(),
+                MapType::Framed,
+                perm,
+            );
+            let mapped = frame_alloc().and_then(|frame| {
+                self.page_table
+                    .try_map(vpn, frame.ppn, PTEFlags::from_bits_truncate(perm.bits))?;
+                Some(frame)
+            });
+            let Some(frame) = mapped else {
+                for mut added in self.areas.drain(original_len..) {
+                    added.unmap(&mut self.page_table);
+                }
+                return false;
+            };
+            // Each anonymous area owns one frame so partial unmaps can remove it directly.
+            area.anonymous = true;
+            area.data_frames.insert(vpn, frame);
+            self.areas.push(area);
+        }
+        true
+    }
+
+    /// Remove anonymous pages only after every page in the range is accounted for.
+    pub fn unmap_anonymous(&mut self, start: usize, len: usize) -> bool {
+        let Some(end) = anonymous_end(start, len) else {
+            return false;
+        };
+        let page_is_covered = |area: &MapArea| {
+            let addr = usize::from(VirtAddr::from(area.vpn_range.get_start()));
+            area.anonymous && (start..end).contains(&addr)
+        };
+        if self
+            .areas
+            .iter()
+            .filter(|area| page_is_covered(area))
+            .count()
+            != (end - start) / PAGE_SIZE
+        {
+            return false;
+        }
+        let page_table = &mut self.page_table;
+        self.areas.retain_mut(|area| {
+            if page_is_covered(area) {
+                area.unmap(page_table);
+                false
+            } else {
+                true
+            }
+        });
+        true
+    }
+
     /// Translate a virtual page number to a page table entry
     pub fn translate(&self, vpn: VirtPageNum) -> Option<PageTableEntry> {
         self.page_table.translate(vpn)
@@ -267,6 +353,7 @@ impl MemorySet {
 pub struct MapArea {
     vpn_range: VPNRange,
     data_frames: BTreeMap<VirtPageNum, FrameTracker>,
+    anonymous: bool,
     map_type: MapType,
     map_perm: MapPermission,
 }
@@ -283,6 +370,7 @@ impl MapArea {
         Self {
             vpn_range: VPNRange::new(start_vpn, end_vpn),
             data_frames: BTreeMap::new(),
+            anonymous: false,
             map_type,
             map_perm,
         }

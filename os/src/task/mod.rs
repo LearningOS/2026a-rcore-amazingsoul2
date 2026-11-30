@@ -202,3 +202,29 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
 }
+
+/// Increment one system call count for the running task.
+pub fn count_syscall(id: usize) {
+    let mut manager = TASK_MANAGER.inner.exclusive_access();
+    let current = manager.current_task;
+    if let Some(count) = manager.tasks[current].syscall_counts.get_mut(id) {
+        *count += 1;
+    }
+}
+
+/// Read one system call count for the running task.
+pub fn current_syscall_count(id: usize) -> usize {
+    let manager = TASK_MANAGER.inner.exclusive_access();
+    manager.tasks[manager.current_task]
+        .syscall_counts
+        .get(id)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Apply a memory operation to the current task's address space.
+pub fn with_current_memory<T>(op: impl FnOnce(&mut crate::mm::MemorySet) -> T) -> T {
+    let mut manager = TASK_MANAGER.inner.exclusive_access();
+    let current = manager.current_task;
+    op(&mut manager.tasks[current].memory_set)
+}

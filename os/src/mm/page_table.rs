@@ -107,7 +107,7 @@ impl PageTable {
                 break;
             }
             if !pte.is_valid() {
-                let frame = frame_alloc().unwrap();
+                let frame = frame_alloc()?;
                 *pte = PageTableEntry::new(frame.ppn, PTEFlags::V);
                 self.frames.push(frame);
             }
@@ -136,9 +136,17 @@ impl PageTable {
     /// set the map between virtual page number and physical page number
     #[allow(unused)]
     pub fn map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) {
-        let pte = self.find_pte_create(vpn).unwrap();
-        assert!(!pte.is_valid(), "vpn {:?} is mapped before mapping", vpn);
+        self.try_map(vpn, ppn, flags).expect("cannot map page");
+    }
+
+    /// Install a mapping if no leaf exists and page-table frames are available.
+    pub fn try_map(&mut self, vpn: VirtPageNum, ppn: PhysPageNum, flags: PTEFlags) -> Option<()> {
+        let pte = self.find_pte_create(vpn)?;
+        if pte.is_valid() {
+            return None;
+        }
         *pte = PageTableEntry::new(ppn, flags | PTEFlags::V);
+        Some(())
     }
     /// remove the map between virtual page number and physical page number
     #[allow(unused)]
@@ -178,4 +186,39 @@ pub fn translated_byte_buffer(token: usize, ptr: *const u8, len: usize) -> Vec<&
         start = end_va.into();
     }
     v
+}
+
+/// Translate a user byte with the requested access, checking the leaf PTE.
+pub fn checked_user_byte(token: usize, addr: usize, access: PTEFlags) -> Option<*mut u8> {
+    let va = VirtAddr::from(addr);
+    if usize::from(va) != addr {
+        return None;
+    }
+    let entry = PageTable::from_token(token).translate(va.floor())?;
+    if !entry.flags().contains(PTEFlags::V | PTEFlags::U | access) {
+        return None;
+    }
+    Some(&mut entry.ppn().get_bytes_array()[va.page_offset()])
+}
+
+/// Copy a byte slice to writable memory in the caller's address space.
+pub fn copy_to_user(token: usize, addr: usize, bytes: &[u8]) -> Option<()> {
+    if bytes.is_empty() {
+        return Some(());
+    }
+    let end = addr.checked_add(bytes.len() - 1)?;
+    let page_size = crate::config::PAGE_SIZE;
+    let mut start = addr;
+    loop {
+        checked_user_byte(token, start, PTEFlags::W)?;
+        if start / page_size == end / page_size {
+            break;
+        }
+        start = (start & !(page_size - 1)) + page_size;
+    }
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        let dest = checked_user_byte(token, addr + offset, PTEFlags::W)?;
+        unsafe { dest.write(byte) };
+    }
+    Some(())
 }
