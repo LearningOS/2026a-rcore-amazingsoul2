@@ -52,6 +52,10 @@ pub struct TaskControlBlockInner {
 
     /// Application address space
     pub memory_set: MemorySet,
+    /// Scheduling priority.
+    pub priority: usize,
+    /// Accumulated scheduling stride.
+    pub stride: u128,
 
     /// Parent process of the current process.
     /// Weak will not affect the reference count of the parent
@@ -113,6 +117,8 @@ impl TaskControlBlock {
                     task_cx: TaskContext::goto_trap_return(kernel_stack_top),
                     task_status: TaskStatus::Ready,
                     memory_set,
+                    priority: 16,
+                    stride: 0,
                     parent: None,
                     children: Vec::new(),
                     exit_code: 0,
@@ -186,6 +192,8 @@ impl TaskControlBlock {
                     task_cx: TaskContext::goto_trap_return(kernel_stack_top),
                     task_status: TaskStatus::Ready,
                     memory_set,
+                    priority: 16,
+                    stride: 0,
                     parent: Some(Arc::downgrade(self)),
                     children: Vec::new(),
                     exit_code: 0,
