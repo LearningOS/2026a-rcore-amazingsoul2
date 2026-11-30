@@ -274,3 +274,38 @@ impl Iterator for UserBufferIterator {
         }
     }
 }
+
+/// Translate a user byte with the requested access, checking the leaf PTE.
+pub fn checked_user_byte(token: usize, addr: usize, access: PTEFlags) -> Option<*mut u8> {
+    let va = VirtAddr::from(addr);
+    if usize::from(va) != addr {
+        return None;
+    }
+    let entry = PageTable::from_token(token).translate(va.floor())?;
+    if !entry.flags().contains(PTEFlags::V | PTEFlags::U | access) {
+        return None;
+    }
+    Some(&mut entry.ppn().get_bytes_array()[va.page_offset()])
+}
+
+/// Copy a byte slice to writable memory in the caller's address space.
+pub fn copy_to_user(token: usize, addr: usize, bytes: &[u8]) -> Option<()> {
+    if bytes.is_empty() {
+        return Some(());
+    }
+    let end = addr.checked_add(bytes.len() - 1)?;
+    let page_size = crate::config::PAGE_SIZE;
+    let mut start = addr;
+    loop {
+        checked_user_byte(token, start, PTEFlags::W)?;
+        if start / page_size == end / page_size {
+            break;
+        }
+        start = (start & !(page_size - 1)) + page_size;
+    }
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        let dest = checked_user_byte(token, addr + offset, PTEFlags::W)?;
+        unsafe { dest.write(byte) };
+    }
+    Some(())
+}

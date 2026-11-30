@@ -29,6 +29,8 @@ pub struct ProcessControlBlockInner {
     pub is_zombie: bool,
     /// memory set(address space)
     pub memory_set: MemorySet,
+    /// Whether locks and semaphores reject requests that would deadlock.
+    pub deadlock_detection: bool,
     /// parent process
     pub parent: Option<Weak<ProcessControlBlock>>,
     /// children process
@@ -102,6 +104,7 @@ impl ProcessControlBlock {
                 UPSafeCell::new(ProcessControlBlockInner {
                     is_zombie: false,
                     memory_set,
+                    deadlock_detection: false,
                     parent: None,
                     children: Vec::new(),
                     exit_code: 0,
@@ -235,6 +238,7 @@ impl ProcessControlBlock {
                 UPSafeCell::new(ProcessControlBlockInner {
                     is_zombie: false,
                     memory_set,
+                    deadlock_detection: false,
                     parent: Some(Arc::downgrade(self)),
                     children: Vec::new(),
                     exit_code: 0,

@@ -6,6 +6,7 @@ use crate::{
         suspend_current_and_run_next, SignalFlags,
     },
 };
+use crate::{mm::copy_to_user, timer::get_time_us};
 use alloc::{string::String, sync::Arc, vec::Vec};
 
 #[repr(C)]
@@ -151,12 +152,13 @@ pub fn sys_kill(pid: usize, signal: u32) -> isize {
 /// YOUR JOB: get time with second and microsecond
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_get_time NOT IMPLEMENTED",
-        current_task().unwrap().process.upgrade().unwrap().getpid()
-    );
-    -1
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
+    let time = get_time_us();
+    let mut bytes = [0; core::mem::size_of::<TimeVal>()];
+    let word = core::mem::size_of::<usize>();
+    bytes[..word].copy_from_slice(&(time / 1_000_000).to_ne_bytes());
+    bytes[word..].copy_from_slice(&(time % 1_000_000).to_ne_bytes());
+    copy_to_user(current_user_token(), ts as usize, &bytes).map_or(-1, |_| 0)
 }
 
 /// mmap syscall
