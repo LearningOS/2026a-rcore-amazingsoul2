@@ -121,6 +121,16 @@ impl EasyFileSystem {
             (inode_id % inodes_per_block) as usize * inode_size,
         )
     }
+    pub(crate) fn inode_id(&self, block: usize, offset: usize) -> u32 {
+        let size = core::mem::size_of::<DiskInode>();
+        ((block - self.inode_area_start_block as usize) * (BLOCK_SZ / size) + offset / size) as u32
+    }
+
+    pub(crate) fn dealloc_inode(&mut self, inode: u32) {
+        self.inode_bitmap
+            .dealloc(&self.block_device, inode as usize);
+    }
+
     /// Get data block by id
     pub fn get_data_block_id(&self, data_block_id: u32) -> u32 {
         self.data_area_start_block + data_block_id

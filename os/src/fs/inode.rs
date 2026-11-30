@@ -4,10 +4,11 @@
 //!
 //! `UPSafeCell<OSInodeInner>` -> `OSInode`: for static `ROOT_INODE`,we
 //! need to wrap `OSInodeInner` into `UPSafeCell`
-use super::File;
+use super::{File, Stat};
 use crate::drivers::BLOCK_DEVICE;
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use bitflags::*;
@@ -31,6 +32,10 @@ pub struct OSInodeInner {
 impl OSInode {
     /// create a new inode in memory
     pub fn new(readable: bool, writable: bool, inode: Arc<Inode>) -> Self {
+        *OPEN_INODES
+            .exclusive_access()
+            .entry(inode.id())
+            .or_insert(0) += 1;
         Self {
             readable,
             writable,
@@ -55,7 +60,25 @@ impl OSInode {
     }
 }
 
+impl Drop for OSInode {
+    fn drop(&mut self) {
+        let inner = self.inner.exclusive_access();
+        let id = inner.inode.id();
+        let mut open = OPEN_INODES.exclusive_access();
+        let count = open.get_mut(&id).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            open.remove(&id);
+            if ROOT_INODE.link_count(id) == 0 {
+                inner.inode.reclaim();
+            }
+        }
+    }
+}
+
 lazy_static! {
+    static ref OPEN_INODES: UPSafeCell<BTreeMap<u32, usize>> =
+        unsafe { UPSafeCell::new(BTreeMap::new()) };
     pub static ref ROOT_INODE: Arc<Inode> = {
         let efs = EasyFileSystem::open(BLOCK_DEVICE.clone());
         Arc::new(EasyFileSystem::root_inode(&efs))
@@ -125,7 +148,27 @@ pub fn open_file(name: &str, flags: OpenFlags) -> Option<Arc<OSInode>> {
     }
 }
 
+/// Create a new hard link in the root directory.
+pub fn link_file(old: &str, new: &str) -> Option<()> {
+    ROOT_INODE.link(old, new)
+}
+
+/// Unlink a name and reclaim the inode if it has no other references.
+pub fn unlink_file(name: &str) -> Option<()> {
+    let inode = ROOT_INODE.unlink(name)?;
+    let id = inode.id();
+    if !OPEN_INODES.exclusive_access().contains_key(&id) && ROOT_INODE.link_count(id) == 0 {
+        inode.reclaim();
+    }
+    Some(())
+}
+
 impl File for OSInode {
+    fn stat(&self) -> Option<Stat> {
+        let id = self.inner.exclusive_access().inode.id();
+        Some(Stat::regular_file(id, ROOT_INODE.link_count(id)))
+    }
+
     fn readable(&self) -> bool {
         self.readable
     }

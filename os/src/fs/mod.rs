@@ -11,6 +11,10 @@ pub trait File: Send + Sync {
     fn readable(&self) -> bool;
     /// the file writable?
     fn writable(&self) -> bool;
+    /// Return metadata for file types with a filesystem inode.
+    fn stat(&self) -> Option<Stat> {
+        None
+    }
     /// read from the file to buf, return the number of bytes read
     fn read(&self, buf: UserBuffer) -> usize;
     /// write to the file from buf, return the number of bytes written
@@ -33,6 +37,27 @@ pub struct Stat {
     pad: [u64; 7],
 }
 
+impl Stat {
+    pub(crate) fn regular_file(ino: u32, nlink: u32) -> Self {
+        Self {
+            dev: 0,
+            ino: ino.into(),
+            mode: StatMode::FILE,
+            nlink,
+            pad: [0; 7],
+        }
+    }
+
+    pub(crate) fn as_bytes(&self) -> [u8; 80] {
+        let mut bytes = [0; 80];
+        bytes[..8].copy_from_slice(&self.dev.to_ne_bytes());
+        bytes[8..16].copy_from_slice(&self.ino.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&self.mode.bits().to_ne_bytes());
+        bytes[20..24].copy_from_slice(&self.nlink.to_ne_bytes());
+        bytes
+    }
+}
+
 bitflags! {
     /// The mode of a inode
     /// whether a directory or a file
@@ -46,5 +71,5 @@ bitflags! {
     }
 }
 
-pub use inode::{list_apps, open_file, OSInode, OpenFlags};
+pub use inode::{link_file, list_apps, open_file, unlink_file, OSInode, OpenFlags};
 pub use stdio::{Stdin, Stdout};
